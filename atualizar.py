@@ -275,4 +275,58 @@ def main():
     output = {
         "atualizado": now.isoformat(),
         "referencia": limit.isoformat(),
-        "indicadores"
+      "indicadores": {}
+}
+
+for name, symbol in SYMBOLS.items():
+    result = None
+    errors = []
+
+    for host in [
+        "query1.finance.yahoo.com",
+        "query2.finance.yahoo.com"
+    ]:
+        try:
+            result = yahoo(symbol, limit, host)
+            break
+        except Exception as error:
+            errors.append(str(error))
+
+    if name == "IFIX" and result is None:
+        try:
+            result = ifix_advfn(limit)
+        except Exception as error:
+            errors.append(str(error))
+
+    if result is None:
+        result = {
+            "ok": False,
+            "erro": "; ".join(errors)[:300]
+        }
+
+    output["indicadores"][name] = result
+
+try:
+    output["indicadores"]["CDI"] = cdi_month(limit)
+except Exception as error:
+    output["indicadores"]["CDI"] = {
+        "ok": False,
+        "erro": str(error)[:160]
+    }
+
+destination = Path(__file__).with_name("dados.json")
+
+destination.write_text(
+    json.dumps(
+        output,
+        ensure_ascii=False,
+        indent=2
+    ),
+    encoding="utf-8"
+)
+
+print("Atualizacao concluida")
+
+
+if __name__ == "__main__":
+    main()
