@@ -1,0 +1,24 @@
+SITE AUTOMATICO SEM SERVIDOR PROPRIO
+
+O dolar mostra VARIACAO PERCENTUAL DO ULTIMO FECHAMENTO (e nao variacao intradiaria).
+CDI mostra ACUMULADO NO MES.
+
+PUBLICAR GRATIS NO GITHUB PAGES (requer conta GitHub):
+1. Crie um repositorio publico no GitHub com branch 'main'.
+2. Envie index.html, atualizar.py e a pasta .github/workflows/publicar.yml,
+   mantendo exatamente os caminhos.
+3. No repositorio, abra Settings > Pages > Build and deployment > Source:
+   escolha GitHub Actions.
+4. Abra Actions > Atualizar indicadores e publicar site > Run workflow.
+5. Aguarde a execucao concluir. O link do site aparece em Settings > Pages.
+
+O GitHub Actions roda Python na infraestrutura do GitHub, sem servidor seu.
+O workflow agenda atualizacoes em dias uteis as 09:30 e 20:30 de Brasilia
+(12:30 e 23:30 UTC). Pode haver atrasos na agenda do GitHub.
+O site exibe a data efetiva de cada dado e NAO inventa cotacoes em falhas.
+
+Fontes: Yahoo Finance chart (nao oficial) e Banco Central SGS 12.
+Yahoo Finance pode limitar acesso e o ticker IFIX.SA pode nao estar disponivel.
+O cambio BRL=X e referencia USD/BRL, nao garantia de cotacao comercial de venda.
+Um site hospedado apenas como arquivo HTML, sem processo externo de coleta,
+nao oferece garantia de atualizacao confiavel de todas essas fontes.
