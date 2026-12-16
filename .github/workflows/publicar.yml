@@ -1,151 +1,59 @@
-"""Atualiza painel estatico no GitHub Actions, com fonte alternativa para IFIX."""
-import json
-import re
-from datetime import datetime, timedelta
-from html.parser import HTMLParser
-from pathlib import Path
-from urllib.parse import quote
-from urllib.request import Request, urlopen
-from zoneinfo import ZoneInfo
+name: Atualizar indicadores e publicar site
 
-TZ = ZoneInfo('America/Sao_Paulo')
-SYMBOLS = {'IBOV': '^BVSP', 'IFIX': 'IFIX.SA', 'Dólar': 'BRL=X', 'S&P 500': '^GSPC'}
-ADVFN_URL = 'https://br.advfn.com/bolsa-de-valores/bovespa/real-estate-investment-IFIX/historico/mais-dados-historicos'
-MONTHS = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
-          'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
+on:
+  schedule:
+    - cron: '30 12 * * 1-5'
+    - cron: '30 23 * * 1-5'
 
+  workflow_dispatch:
 
-def request(url):
-    headers = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
-               'Accept': 'text/html,application/json,*/*'}
-    with urlopen(Request(url, headers=headers), timeout=25) as r:
-        return r.read().decode('utf-8', errors='replace')
+  push:
+    branches:
+      - main
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
 
-def yahoo(symbol, limit, host='query1.finance.yahoo.com'):
-    url = f'https://{host}/v8/finance/chart/{quote(symbol, safe="")}?range=1mo&interval=1d'
-    j = json.loads(request(url))['chart']['result'][0]
-    zone = ZoneInfo(j['meta'].get('exchangeTimezoneName', 'America/Sao_Paulo'))
-    points = {}
-    for ts, value in zip(j.get('timestamp', []), j['indicators']['quote'][0]['close']):
-        if value is None:
-            continue
-        d = datetime.fromtimestamp(ts, zone).date()
-        if d <= limit:
-            points[d] = float(value)
-    return from_points(points)
+concurrency:
+  group: pages
+  cancel-in-progress: true
 
+jobs:
+  publicar:
+  preparar:
+    runs-on: ubuntu-latest
 
-def from_points(points):
-    points = sorted(points.items())
-    if len(points) < 2:
-        raise ValueError('Menos de dois fechamentos disponíveis')
-    (d0, p0), (d1, p1) = points[-2:]
-    if p0 <= 0:
-        raise ValueError('Fechamento anterior inválido')
-    return {'ok': True, 'data': d1.isoformat(), 'anterior': d0.isoformat(),
-            'variacao': round((p1 / p0 - 1) * 100, 5), 'cotacao': round(p1, 5)}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
+    steps:
+      - name: Baixar arquivos do repositorio
+      - name: Baixar arquivos
+        uses: actions/checkout@v4
 
-class Rows(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.rows = []
-        self.row = None
-        self.cell = None
-        self.depth = 0
+      - name: Configurar Python
+@@ -45,11 +41,20 @@
+        with:
+          enablement: true
 
-    def handle_starttag(self, tag, attrs):
-        if tag == 'tr':
-            self.row = []
-        elif tag in ('td', 'th') and self.row is not None:
-            self.cell = []
+      - name: Preparar arquivos para publicacao
+      - name: Preparar arquivos do site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
 
-    def handle_data(self, data):
-        if self.cell is not None:
-            self.cell.append(data)
+  publicar:
+    needs: preparar
+    runs-on: ubuntu-latest
 
-    def handle_endtag(self, tag):
-        if tag in ('td', 'th') and self.cell is not None:
-            self.row.append(' '.join(''.join(self.cell).split()))
-            self.cell = None
-        elif tag == 'tr' and self.row is not None:
-            self.rows.append(self.row)
-            self.row = None
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
-
-def ifix_advfn(limit):
-    parser = Rows()
-    parser.feed(request(ADVFN_URL))
-    points = {}
-    for row in parser.rows:
-        if len(row) < 2:
-            continue
-        m = re.fullmatch(r'(\d{1,2})\s+([A-Za-zçÇ]{3})\s+(\d{4})', row[0].strip(), re.I)
-        if not m:
-            continue
-        mon = MONTHS.get(m.group(2).lower())
-        if not mon:
-            continue
-        try:
-            d = datetime(int(m.group(3)), mon, int(m.group(1))).date()
-            raw = row[1].replace('.', '').replace(',', '.')
-            price = float(raw)
-            if d <= limit and price > 0:
-                points[d] = price
-        except (ValueError, IndexError):
-            continue
-    return from_points(points)
-
-
-def cdi_month(limit):
-    start = limit.replace(day=1)
-    url = ('https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados?formato=json'
-           '&dataInicial=' + start.strftime('%d/%m/%Y') + '&dataFinal=' + limit.strftime('%d/%m/%Y'))
-    rates = [(datetime.strptime(r['data'], '%d/%m/%Y').date(), float(r['valor'].replace(',', '.')))
-             for r in json.loads(request(url))]
-    rates = [(d, v) for d, v in rates if start <= d <= limit]
-    if not rates:
-        raise ValueError('CDI ainda não publicado neste mês')
-    acc = 1.0
-    for _, rate in rates:
-        acc *= 1 + rate / 100
-    return {'ok': True, 'data': max(d for d, _ in rates).isoformat(),
-            'acumulado': round((acc - 1) * 100, 6)}
-
-
-def main():
-    now = datetime.now(TZ)
-    limit = now.date() - timedelta(days=1)
-    out = {'atualizado': now.isoformat(), 'referencia': limit.isoformat(), 'indicadores': {}}
-    for name, symbol in SYMBOLS.items():
-        errors = []
-        result = None
-        for host in ('query1.finance.yahoo.com', 'query2.finance.yahoo.com'):
-            try:
-                candidate = yahoo(symbol, limit, host)
-                # Se o IFIX estiver atrasado, tentar fonte alternativa.
-                if name == 'IFIX' and (limit - datetime.fromisoformat(candidate['data']).date()).days > 4:
-                    raise ValueError('IFIX desatualizado no Yahoo')
-                result = candidate
-                break
-            except Exception as e:
-                errors.append(f'{host}: {e}')
-        if name == 'IFIX' and result is None:
-            try:
-                result = ifix_advfn(limit)
-                print('IFIX obtido da fonte alternativa ADVFN')
-            except Exception as e:
-                errors.append(f'ADVFN: {e}')
-        out['indicadores'][name] = result or {'ok': False, 'erro': '; '.join(errors)[:300]}
-    try:
-        out['indicadores']['CDI'] = cdi_month(limit)
-    except Exception as e:
-        out['indicadores']['CDI'] = {'ok': False, 'erro': str(e)[:160]}
-    Path(__file__).with_name('dados.json').write_text(
-        json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')
-    print('Resultado:', [(k, v.get('data', v.get('erro'))) for k, v in out['indicadores'].items()])
-
-
-if __name__ == '__main__':
-    main()
+    steps:
+      - name: Publicar pagina
+        id: deployment
+        uses: actions/deploy-pages@v4
