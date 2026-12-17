@@ -2,14 +2,12 @@ name: Atualizar indicadores e publicar site
 
 on:
   schedule:
-    - cron: '30 12 * * 1-5'
-    - cron: '30 23 * * 1-5'
-
+    - cron: '17 11 * * 1-5'
+    - cron: '17 13 * * 1-5'
+    - cron: '17 23 * * 1-5'
   workflow_dispatch:
-
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -23,37 +21,29 @@ concurrency:
 jobs:
   preparar:
     runs-on: ubuntu-latest
-
     steps:
       - name: Baixar arquivos
         uses: actions/checkout@v4
-
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
       - name: Atualizar indicadores financeiros
         run: python atualizar.py
-
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
-
       - name: Preparar arquivos do site
         uses: actions/upload-pages-artifact@v3
         with:
           path: .
-
   publicar:
     needs: preparar
     runs-on: ubuntu-latest
-
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
       - name: Publicar pagina
         id: deployment
