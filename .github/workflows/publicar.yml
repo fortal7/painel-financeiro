@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Atualizar indicadores financeiros
-        run: python atualizar.py && python cdi_extra.py
+        run: python atualizar.py && python cdi_extra.py && python fontes_extra.py
       - uses: actions/configure-pages@v5
         with:
           enablement: true
