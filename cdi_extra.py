@@ -1,6 +1,6 @@
-"""Atualiza exclusivamente o CDI acumulado no mes no dados.json."""
+"""CDI mensal: SGS 12 (diaria), SGS 4389 (anualizada) e Portal de Financas."""
 import json
-import re
+import math
 import time
 from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
@@ -10,134 +10,100 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 DESTINO = Path(__file__).with_name('dados.json')
-HOJE = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
-LIMITE = HOJE - timedelta(days=1)
+LIMITE = datetime.now(ZoneInfo('America/Sao_Paulo')).date() - timedelta(days=1)
 
 class Tabela(HTMLParser):
     def __init__(self):
-        super().__init__()
-        self.linhas = []
-        self.linha = None
-        self.celula = None
+        super().__init__(); self.rows=[]; self.row=None; self.cell=None
     def handle_starttag(self, tag, attrs):
-        if tag == 'tr':
-            self.linha = []
-        elif tag in ('td', 'th') and self.linha is not None:
-            self.celula = []
-    def handle_data(self, texto):
-        if self.celula is not None:
-            self.celula.append(texto)
+        if tag == 'tr': self.row=[]
+        elif tag in ('td','th') and self.row is not None: self.cell=[]
+    def handle_data(self, text):
+        if self.cell is not None: self.cell.append(text)
     def handle_endtag(self, tag):
-        if tag in ('td', 'th') and self.celula is not None:
-            self.linha.append(' '.join(''.join(self.celula).split()))
-            self.celula = None
-        elif tag == 'tr' and self.linha is not None:
-            self.linhas.append(self.linha)
-            self.linha = None
+        if tag in ('td','th') and self.cell is not None:
+            self.row.append(' '.join(''.join(self.cell).split())); self.cell=None
+        elif tag == 'tr' and self.row is not None:
+            self.rows.append(self.row); self.row=None
 
-def ler(url, tentativas=2):
-    ultimo = None
-    for tentativa in range(tentativas):
+def baixar(url):
+    erro=None
+    for i in range(2):
         try:
-            req = Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'text/html,application/json,*/*', 'Cache-Control': 'no-cache'})
-            with urlopen(req, timeout=18) as resposta:
-                return resposta.read().decode('utf-8-sig', errors='replace')
-        except Exception as erro:
-            ultimo = erro
-            if tentativa + 1 < tentativas:
-                time.sleep(2)
-    raise ultimo
+            req=Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'text/html,application/json,*/*','Cache-Control':'no-cache'})
+            with urlopen(req,timeout=18) as r: return r.read().decode('utf-8-sig',errors='replace')
+        except Exception as e:
+            erro=e
+            if i==0: time.sleep(1)
+    raise erro
 
-def portal():
-    ano = LIMITE.year
-    url = f'https://www.portaldefinancas.com/juros/cdi/diaria/{ano}'
-    parser = Tabela()
-    parser.feed(ler(url))
-    pontos = []
-    for linha in parser.linhas:
-        if len(linha) < 4 or not re.fullmatch(r'\d{2}/\d{2}/\d{4}', linha[0]):
-            continue
+def sgs(serie):
+    inicio=LIMITE.replace(day=1)
+    params=urlencode({'formato':'json','dataInicial':inicio.strftime('%d/%m/%Y'),'dataFinal':LIMITE.strftime('%d/%m/%Y')})
+    url=f'https://api.bcb.gov.br/dados/serie/bcdata.sgs.{serie}/dados?{params}'
+    dados=json.loads(baixar(url)); pontos={}
+    for item in dados:
+        d=datetime.strptime(item['data'],'%d/%m/%Y').date()
+        if inicio<=d<=LIMITE:
+            pontos[d]=float(str(item['valor']).replace(',','.'))
+    if not pontos: raise ValueError('Sem observacoes no mes')
+    return pontos
+
+def compor(pontos):
+    fator=1.0
+    for taxa in pontos.values(): fator*=1+taxa/100
+    return round((fator-1)*100,6)
+
+def fonte_bcb12():
+    pontos=sgs(12)
+    return max(pontos),compor(pontos),'BCB SGS 12'
+
+def fonte_bcb4389():
+    anuais=sgs(4389)
+    # Taxa anualizada na base de 252 dias uteis -> taxa efetiva diaria.
+    diarias={d:((1+v/100)**(1/252)-1)*100 for d,v in anuais.items() if v>0}
+    if not diarias: raise ValueError('Sem taxa anualizada valida')
+    return max(diarias),compor(diarias),'BCB SGS 4389 (calculado, aproximado)'
+
+def fonte_portal():
+    p=Tabela();p.feed(baixar(f'https://www.portaldefinancas.com/juros/cdi/diaria/{LIMITE.year}'))
+    candidatos=[]
+    for row in p.rows:
+        if len(row)<4:continue
         try:
-            dia = datetime.strptime(linha[0], '%d/%m/%Y').date()
-            valor = float(linha[3].replace('.', '').replace(',', '.').replace('%', ''))
-            if dia.year == ano and dia.month == LIMITE.month and dia <= LIMITE and 0 <= valor < 10:
-                pontos.append((dia, valor))
-        except ValueError:
-            continue
-    if not pontos:
-        raise ValueError('Tabela diaria nao retornou acumulado valido')
-    dia, valor = max(pontos)
-    return dia, valor, 'Portal de Financas'
-
-def bcb():
-    inicio = LIMITE.replace(day=1)
-    url = 'https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados?' + urlencode({
-        'formato': 'json', 'dataInicial': inicio.strftime('%d/%m/%Y'),
-        'dataFinal': LIMITE.strftime('%d/%m/%Y')})
-    registros = json.loads(ler(url))
-    taxas = []
-    for item in registros:
-        dia = datetime.strptime(item['data'], '%d/%m/%Y').date()
-        if inicio <= dia <= LIMITE:
-            taxas.append((dia, float(str(item['valor']).replace(',', '.'))))
-    if not taxas:
-        raise ValueError('BCB nao publicou taxas neste mes')
-    acumulado = 1.0
-    for _, taxa in sorted(taxas):
-        acumulado *= 1 + taxa / 100
-    return max(d for d, _ in taxas), round((acumulado - 1) * 100, 6), 'Banco Central SGS 12'
-
-def investidor10():
-    """Confere valor arredondado; site nao informa data diaria confiavel."""
-    pagina = ler('https://investidor10.com.br/indices/cdi/', 1)
-    parser = Tabela()
-    parser.feed(pagina)
-    for linha in parser.linhas:
-        if linha and linha[0].strip() == str(LIMITE.year) and len(linha) >= 13:
-            texto = linha[LIMITE.month].strip().replace(',', '.')
-            valor = float(texto)
-            print(f'CDI Investidor10: acumulado mensal aproximado {valor:.2f}% (sem data diaria)')
-            return
-    print('CDI Investidor10: tabela nao identificada; nenhuma data presumida')
+            d=datetime.strptime(row[0],'%d/%m/%Y').date()
+            v=float(row[3].replace('.','').replace(',','.').replace('%',''))
+            if d.year==LIMITE.year and d.month==LIMITE.month and d<=LIMITE and 0<=v<10:
+                candidatos.append((d,v,'Portal de Financas'))
+        except ValueError: continue
+    if not candidatos:raise ValueError('Sem dados diarios')
+    return max(candidatos)
 
 def main():
     if not DESTINO.exists():
-        print('CDI: dados.json ausente; sem alteracoes')
-        return
-    dados = json.loads(DESTINO.read_text(encoding='utf-8'))
-    atual = dados.setdefault('indicadores', {}).get('CDI', {})
-    dia_atual = date.min
+        print('CDI: dados.json nao encontrado');return
+    dados=json.loads(DESTINO.read_text(encoding='utf-8'))
+    atual=dados.setdefault('indicadores',{}).get('CDI',{})
+    dia_antigo=date.min
     if atual.get('ok') and atual.get('data'):
+        try:dia_antigo=date.fromisoformat(atual['data'])
+        except ValueError:pass
+    candidatos=[]
+    for fonte in (fonte_bcb12,fonte_portal,fonte_bcb4389):
         try:
-            dia_atual = date.fromisoformat(atual['data'])
-        except ValueError:
-            pass
-    candidatos = []
-    for consulta in (bcb, portal):
-        try:
-            candidato = consulta()
-            candidatos.append(candidato)
-            print(f'CDI {candidato[2]}: {candidato[0]} = {candidato[1]:.4f}%')
-        except Exception as erro:
-            print(f'CDI {consulta.__name__}: falhou: {erro}')
-    try:
-        investidor10()
-    except Exception as erro:
-        print(f'CDI Investidor10: consulta indisponivel: {erro}')
+            item=fonte();candidatos.append(item)
+            print(f'CDI {item[2]}: {item[0]} {item[1]:.6f}%')
+        except Exception as e:print(f'CDI {fonte.__name__}: falhou: {e}')
     if not candidatos:
-        print('CDI: fontes sem dados; valor anterior preservado')
-        return
-    dia, valor, fonte = max(candidatos, key=lambda x: x[0])
-    if dia > dia_atual:
-        dados['indicadores']['CDI'] = {'ok': True, 'data': dia.isoformat(),
-                                      'acumulado': round(valor, 6), 'fonte': fonte}
-        DESTINO.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding='utf-8')
-        print(f'CDI ATUALIZADO: {dia} = {valor:.4f}% ({fonte})')
-    else:
-        print(f'CDI: mantido {dia_atual}; fonte mais recente ate {dia}')
+        print('CDI: fontes indisponiveis, mantido anterior');return
+    # Data mais recente; na mesma data, preferir taxa diaria publicada.
+    dia,valor,origem=max(candidatos,key=lambda c:(c[0],int('calculado' not in c[2])))
+    if dia>dia_antigo:
+        dados['indicadores']['CDI']={'ok':True,'data':dia.isoformat(),'acumulado':valor,'fonte':origem}
+        DESTINO.write_text(json.dumps(dados,ensure_ascii=False,indent=2),encoding='utf-8')
+        print(f'CDI atualizado: {dia} {valor:.6f}% ({origem})')
+    else:print(f'CDI mantido: {dia_antigo}; fontes ate {dia}')
 
-if __name__ == '__main__':
-    try:
-        main()
-    except Exception as erro:
-        print(f'CDI: erro controlado: {erro}; dados anteriores preservados')
+if __name__=='__main__':
+    try:main()
+    except Exception as e:print(f'CDI: falha controlada {e}; sem modificar outros indicadores')
